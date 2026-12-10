@@ -1,0 +1,6 @@
+.env
+.git
+__pycache__
+*.pyc
+tmp/
+bot-api-data/
