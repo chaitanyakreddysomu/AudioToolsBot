@@ -598,17 +598,17 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
                     performer=artist, caption=caption, api_base_url=TELEGRAM_API_BASE_URL,
                 )
 
-            new_size = os.path.getsize(local_path)
-            size_line = f"{human_size(original_size or new_size)} → {human_size(new_size)}"
-            if original_size:
-                pct_change = (new_size - original_size) / original_size * 100
-                size_line += f" ({pct_change:+.1f}%)"
             lines = [
                 "✅ Process completed",
                 f"\U0001F3A7 {upload_name}",
-                size_line,
             ]
             if compressed:
+                new_size = os.path.getsize(local_path)
+                size_line = f"{human_size(original_size or new_size)} → {human_size(new_size)}"
+                if original_size:
+                    pct_change = (new_size - original_size) / original_size * 100
+                    size_line += f" ({pct_change:+.1f}%)"
+                lines.append(size_line)
                 lines.append(f"\U0001F5DC️ Compressed to {COMPRESS_BITRATE}")
             if artist:
                 lines.append(f"\U0001F3A4 Artist set to {artist}")
