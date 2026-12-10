@@ -61,13 +61,16 @@ ACTIVE_TASKS: dict[int, list[asyncio.Task]] = {}
 MAX_CONCURRENT_JOBS = 10
 PROCESSING_SEMAPHORE = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
 
-# Of those up to 10 accepted jobs, only one at a time actually moves bytes
-# over the network - running several real transfers at once would split the
-# same upload/download bandwidth between them, so each one would look
-# "slow" even though nothing is actually wrong. The other accepted jobs just
-# wait their turn here, showing a queued status, instead of competing for
-# the same pipe.
-TRANSFER_LOCK = asyncio.Semaphore(1)
+# Of those up to 10 accepted jobs, only one at a time actually downloads and
+# only one at a time actually uploads - running several real transfers in the
+# SAME direction at once would split that direction's bandwidth between them,
+# so each one would look "slow" even though nothing is actually wrong. Two
+# separate locks (not one shared one) so a file's download can still overlap
+# with another file's upload - download and upload use opposite directions
+# of the connection and don't compete with each other, so there's no reason
+# to make the next file wait on the current file's full round trip.
+DOWNLOAD_LOCK = asyncio.Semaphore(1)
+UPLOAD_LOCK = asyncio.Semaphore(1)
 
 
 # A batch upload (e.g. 20 files at once) starts that many jobs' "Starting..."
@@ -459,10 +462,10 @@ async def _show_audio_info(update: Update, context: ContextTypes.DEFAULT_TYPE, m
         async with PROCESSING_SEMAPHORE:
             status = await _call_with_retry(lambda: message.reply_text(f"\U0001F3A7 {file_name}\n⏳ Starting..."))
 
-            if TRANSFER_LOCK.locked():
+            if DOWNLOAD_LOCK.locked():
                 await _call_with_retry(lambda: status.edit_text(f"\U0001F3A7 {file_name}\n⏸️ Queued - waiting for its turn..."))
 
-            async with TRANSFER_LOCK:
+            async with DOWNLOAD_LOCK:
                 tg_file = await context.bot.get_file(media.file_id)
                 total = original_size or tg_file.file_size or 0
 
@@ -528,13 +531,13 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
             status = await _call_with_retry(lambda: message.reply_text(f"\U0001F3A7 {file_name}\n⏳ Starting..."))
             settings = await db.get_audio_settings(telegram_id)
 
-            # Only one file's bytes move at a time (see TRANSFER_LOCK) - if
-            # another job is already transferring, say so instead of leaving
+            # Only one file downloads at a time (see DOWNLOAD_LOCK) - if
+            # another job is already downloading, say so instead of leaving
             # "Starting..." up with no explanation for however long that takes.
-            if TRANSFER_LOCK.locked():
+            if DOWNLOAD_LOCK.locked():
                 await _call_with_retry(lambda: status.edit_text(f"\U0001F3A7 {file_name}\n⏸️ Queued - waiting for its turn..."))
 
-            async with TRANSFER_LOCK:
+            async with DOWNLOAD_LOCK:
                 tg_file = await context.bot.get_file(media.file_id)
                 total = original_size or tg_file.file_size or 0
 
@@ -552,8 +555,8 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
             # Compression is CPU-bound (ffmpeg), not bandwidth-bound like the
             # download/upload above - running several at once doesn't split
             # a shared pipe the way parallel transfers would, so this runs
-            # outside TRANSFER_LOCK and up to MAX_CONCURRENT_JOBS files can
-            # compress at the same time.
+            # outside both DOWNLOAD_LOCK and UPLOAD_LOCK and up to
+            # MAX_CONCURRENT_JOBS files can compress at the same time.
             compressed = False
             if settings.get("compression_enabled"):
                 duration = get_duration_seconds(local_path)
@@ -585,10 +588,10 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
 
             upload_name = f"{os.path.splitext(file_name)[0]}.mp3" if compressed else file_name
 
-            if TRANSFER_LOCK.locked():
-                await status.edit_text(f"\U0001F3A7 {upload_name}\n⏸️ Queued - waiting for its turn to upload...")
+            if UPLOAD_LOCK.locked():
+                await _call_with_retry(lambda: status.edit_text(f"\U0001F3A7 {upload_name}\n⏸️ Queued - waiting for its turn to upload..."))
 
-            async with TRANSFER_LOCK:
+            async with UPLOAD_LOCK:
                 upload_report = make_progress_reporter(status, upload_name, "⬆️ Uploading...", "\U0001F3A7")
                 await upload_with_progress(
                     BOT_TOKEN, message.chat_id, local_path, upload_name, upload_report,
