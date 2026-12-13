@@ -345,8 +345,13 @@ async def upload_with_progress(
     # itself is already serialized via TRANSFER_LOCK. Telegram reports the
     # wait in the 429 body's retry_after, so honor that and resend instead of
     # losing the whole upload to one rate-limit hit.
+    # No timeout at all let a stalled local Bot API server hang this call
+    # forever, holding the upload lock and jamming every job queued behind
+    # it. Connect/write get a generous allowance for a slow upload; read
+    # just needs to survive the server's own processing of the file.
+    timeout = httpx.Timeout(connect=15.0, write=300.0, read=60.0, pool=15.0)
     for attempt in range(5):
-        async with httpx.AsyncClient(timeout=None) as client:
+        async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(url, content=body_stream(), headers=headers)
             if resp.status_code == 429 and attempt < 4:
                 try:
