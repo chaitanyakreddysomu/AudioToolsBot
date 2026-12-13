@@ -66,10 +66,9 @@ MAX_CONCURRENT_JOBS_COMPRESS = 10
 PROCESSING_SEMAPHORE_COMPRESS = asyncio.Semaphore(MAX_CONCURRENT_JOBS_COMPRESS)
 DOWNLOAD_LOCK_COMPRESS = asyncio.Semaphore(1)
 UPLOAD_LOCK_COMPRESS = asyncio.Semaphore(1)
-# ffmpeg itself also runs one at a time - several compressions at once would
-# fight over the same CPU cores and each would just take proportionally
-# longer, rather than actually finishing any sooner in total.
-COMPRESS_LOCK = asyncio.Semaphore(1)
+# ffmpeg itself runs up to 3 at a time - enough to use multiple CPU cores
+# without piling every compressing job onto the same ffmpeg process at once.
+COMPRESS_LOCK = asyncio.Semaphore(3)
 
 MAX_CONCURRENT_JOBS_PLAIN = 20
 PROCESSING_SEMAPHORE_PLAIN = asyncio.Semaphore(MAX_CONCURRENT_JOBS_PLAIN)
