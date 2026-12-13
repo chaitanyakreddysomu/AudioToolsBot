@@ -55,23 +55,28 @@ TELEGRAM_API_BASE_URL = LOCAL_BOT_API_URL or "https://api.telegram.org"
 # command - keeps responding instantly instead of queueing behind it.
 ACTIVE_TASKS: dict[int, list[asyncio.Task]] = {}
 
-# At most 20 jobs accepted (have a status message, sit queued or active) at
-# once, across all users - a 21st+ submission just waits here, with no
-# message yet, until one of the 20 finishes entirely.
-MAX_CONCURRENT_JOBS = 20
-PROCESSING_SEMAPHORE = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
+# Compression (ffmpeg) is CPU-bound and much heavier per job than a plain
+# artist/caption/cover-art edit, so a compressing job gets its own, smaller
+# pool instead of sharing one cap with lightweight jobs - otherwise a burst
+# of compression jobs could starve out quick artist-only edits, or vice
+# versa, several heavy compressions could pile onto the same CPU at once.
+# Which pool a job uses is decided from its settings before it joins either
+# queue (see _process_audio) - a job can't move pools mid-flight.
+MAX_CONCURRENT_JOBS_COMPRESS = 10
+PROCESSING_SEMAPHORE_COMPRESS = asyncio.Semaphore(MAX_CONCURRENT_JOBS_COMPRESS)
+DOWNLOAD_LOCK_COMPRESS = asyncio.Semaphore(1)
+UPLOAD_LOCK_COMPRESS = asyncio.Semaphore(1)
 
-# Of those up to 20 accepted jobs, up to 5 at a time actually download and
-# up to 5 at a time actually upload - running several real transfers in the
-# SAME direction at once splits that direction's bandwidth between them, so
-# push this too high and each one just looks "slow" even though nothing is
-# actually wrong. Two separate locks (not one shared one) so a file's
-# download can still overlap with another file's upload - download and
-# upload use opposite directions of the connection and don't compete with
-# each other, so there's no reason to make the next file wait on the
-# current file's full round trip.
-DOWNLOAD_LOCK = asyncio.Semaphore(5)
-UPLOAD_LOCK = asyncio.Semaphore(5)
+MAX_CONCURRENT_JOBS_PLAIN = 20
+PROCESSING_SEMAPHORE_PLAIN = asyncio.Semaphore(MAX_CONCURRENT_JOBS_PLAIN)
+DOWNLOAD_LOCK_PLAIN = asyncio.Semaphore(5)
+UPLOAD_LOCK_PLAIN = asyncio.Semaphore(5)
+
+# Kept as aliases for the audio-info reader below, which never compresses
+# and never uploads - it always behaves like a plain (non-compressing) job.
+PROCESSING_SEMAPHORE = PROCESSING_SEMAPHORE_PLAIN
+DOWNLOAD_LOCK = DOWNLOAD_LOCK_PLAIN
+UPLOAD_LOCK = UPLOAD_LOCK_PLAIN
 
 
 # A batch upload (e.g. 20 files at once) starts that many jobs' "Starting..."
@@ -523,22 +528,30 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
     original_size = media.file_size or 0
     local_path = os.path.join(AUDIO_TEMP_DIR, f"{telegram_id}_{media.file_unique_id}_{file_name}")
 
-    # No status message yet - past the 20th concurrent job, this just waits
-    # here for a slot, invisibly, until one of the active 20 finishes.
+    # No status message yet - past the active pool's cap, this just waits
+    # here for a slot, invisibly, until one of its jobs finishes.
     status = None
 
-    try:
-        async with PROCESSING_SEMAPHORE:
-            status = await _call_with_retry(lambda: message.reply_text(f"\U0001F3A7 {file_name}\n⏳ Starting..."))
-            settings = await db.get_audio_settings(telegram_id)
+    # Fetched up front, before joining either pool below, since which pool
+    # a job belongs to (compressing vs. plain) depends on this setting.
+    settings = await db.get_audio_settings(telegram_id)
+    compressing = bool(settings.get("compression_enabled"))
+    processing_semaphore = PROCESSING_SEMAPHORE_COMPRESS if compressing else PROCESSING_SEMAPHORE_PLAIN
+    download_lock = DOWNLOAD_LOCK_COMPRESS if compressing else DOWNLOAD_LOCK_PLAIN
+    upload_lock = UPLOAD_LOCK_COMPRESS if compressing else UPLOAD_LOCK_PLAIN
 
-            # Only 5 files download at a time (see DOWNLOAD_LOCK) - if all 5
-            # slots are already busy, say so instead of leaving "Starting..."
-            # up with no explanation for however long that takes.
-            if DOWNLOAD_LOCK.locked():
+    try:
+        async with processing_semaphore:
+            status = await _call_with_retry(lambda: message.reply_text(f"\U0001F3A7 {file_name}\n⏳ Starting..."))
+
+            # Only one slot's worth of files download at a time per pool (see
+            # download_lock above) - if all slots are already busy, say so
+            # instead of leaving "Starting..." up with no explanation for
+            # however long that takes.
+            if download_lock.locked():
                 await _call_with_retry(lambda: status.edit_text(f"\U0001F3A7 {file_name}\n⏸️ Queued - waiting for its turn..."))
 
-            async with DOWNLOAD_LOCK:
+            async with download_lock:
                 tg_file = await context.bot.get_file(media.file_id)
                 total = original_size or tg_file.file_size or 0
 
@@ -556,10 +569,10 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
             # Compression is CPU-bound (ffmpeg), not bandwidth-bound like the
             # download/upload above - running several at once doesn't split
             # a shared pipe the way parallel transfers would, so this runs
-            # outside both DOWNLOAD_LOCK and UPLOAD_LOCK and up to
-            # MAX_CONCURRENT_JOBS files can compress at the same time.
+            # outside both locks and up to MAX_CONCURRENT_JOBS_COMPRESS
+            # compressing jobs can compress at the same time.
             compressed = False
-            if settings.get("compression_enabled"):
+            if compressing:
                 duration = get_duration_seconds(local_path)
                 compress_report = make_compress_progress_reporter(status, file_name)
                 compressed_path = f"{local_path}.compressed.mp3"
@@ -589,10 +602,10 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
 
             upload_name = f"{os.path.splitext(file_name)[0]}.mp3" if compressed else file_name
 
-            if UPLOAD_LOCK.locked():
+            if upload_lock.locked():
                 await _call_with_retry(lambda: status.edit_text(f"\U0001F3A7 {upload_name}\n⏸️ Queued - waiting for its turn to upload..."))
 
-            async with UPLOAD_LOCK:
+            async with upload_lock:
                 upload_report = make_progress_reporter(status, upload_name, "⬆️ Uploading...", "\U0001F3A7")
                 await upload_with_progress(
                     BOT_TOKEN, message.chat_id, local_path, upload_name, upload_report,
