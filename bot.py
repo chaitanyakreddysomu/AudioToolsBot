@@ -55,22 +55,23 @@ TELEGRAM_API_BASE_URL = LOCAL_BOT_API_URL or "https://api.telegram.org"
 # command - keeps responding instantly instead of queueing behind it.
 ACTIVE_TASKS: dict[int, list[asyncio.Task]] = {}
 
-# At most 10 jobs accepted (have a status message, sit queued or active) at
-# once, across all users - an 11th+ submission just waits here, with no
-# message yet, until one of the 10 finishes entirely.
-MAX_CONCURRENT_JOBS = 10
+# At most 20 jobs accepted (have a status message, sit queued or active) at
+# once, across all users - a 21st+ submission just waits here, with no
+# message yet, until one of the 20 finishes entirely.
+MAX_CONCURRENT_JOBS = 20
 PROCESSING_SEMAPHORE = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
 
-# Of those up to 10 accepted jobs, only one at a time actually downloads and
-# only one at a time actually uploads - running several real transfers in the
-# SAME direction at once would split that direction's bandwidth between them,
-# so each one would look "slow" even though nothing is actually wrong. Two
-# separate locks (not one shared one) so a file's download can still overlap
-# with another file's upload - download and upload use opposite directions
-# of the connection and don't compete with each other, so there's no reason
-# to make the next file wait on the current file's full round trip.
-DOWNLOAD_LOCK = asyncio.Semaphore(1)
-UPLOAD_LOCK = asyncio.Semaphore(1)
+# Of those up to 20 accepted jobs, up to 5 at a time actually download and
+# up to 5 at a time actually upload - running several real transfers in the
+# SAME direction at once splits that direction's bandwidth between them, so
+# push this too high and each one just looks "slow" even though nothing is
+# actually wrong. Two separate locks (not one shared one) so a file's
+# download can still overlap with another file's upload - download and
+# upload use opposite directions of the connection and don't compete with
+# each other, so there's no reason to make the next file wait on the
+# current file's full round trip.
+DOWNLOAD_LOCK = asyncio.Semaphore(5)
+UPLOAD_LOCK = asyncio.Semaphore(5)
 
 
 # A batch upload (e.g. 20 files at once) starts that many jobs' "Starting..."
@@ -522,8 +523,8 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
     original_size = media.file_size or 0
     local_path = os.path.join(AUDIO_TEMP_DIR, f"{telegram_id}_{media.file_unique_id}_{file_name}")
 
-    # No status message yet - past the 10th concurrent job, this just waits
-    # here for a slot, invisibly, until one of the active 10 finishes.
+    # No status message yet - past the 20th concurrent job, this just waits
+    # here for a slot, invisibly, until one of the active 20 finishes.
     status = None
 
     try:
@@ -531,9 +532,9 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
             status = await _call_with_retry(lambda: message.reply_text(f"\U0001F3A7 {file_name}\n⏳ Starting..."))
             settings = await db.get_audio_settings(telegram_id)
 
-            # Only one file downloads at a time (see DOWNLOAD_LOCK) - if
-            # another job is already downloading, say so instead of leaving
-            # "Starting..." up with no explanation for however long that takes.
+            # Only 5 files download at a time (see DOWNLOAD_LOCK) - if all 5
+            # slots are already busy, say so instead of leaving "Starting..."
+            # up with no explanation for however long that takes.
             if DOWNLOAD_LOCK.locked():
                 await _call_with_retry(lambda: status.edit_text(f"\U0001F3A7 {file_name}\n⏸️ Queued - waiting for its turn..."))
 
