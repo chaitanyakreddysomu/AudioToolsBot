@@ -66,6 +66,10 @@ MAX_CONCURRENT_JOBS_COMPRESS = 10
 PROCESSING_SEMAPHORE_COMPRESS = asyncio.Semaphore(MAX_CONCURRENT_JOBS_COMPRESS)
 DOWNLOAD_LOCK_COMPRESS = asyncio.Semaphore(1)
 UPLOAD_LOCK_COMPRESS = asyncio.Semaphore(1)
+# ffmpeg itself also runs one at a time - several compressions at once would
+# fight over the same CPU cores and each would just take proportionally
+# longer, rather than actually finishing any sooner in total.
+COMPRESS_LOCK = asyncio.Semaphore(1)
 
 MAX_CONCURRENT_JOBS_PLAIN = 20
 PROCESSING_SEMAPHORE_PLAIN = asyncio.Semaphore(MAX_CONCURRENT_JOBS_PLAIN)
@@ -566,20 +570,22 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
                     download_report = make_progress_reporter(status, file_name, "⬇️ Downloading...", "\U0001F3A7")
                     await download_with_progress(tg_file.file_path, local_path, total, download_report)
 
-            # Compression is CPU-bound (ffmpeg), not bandwidth-bound like the
-            # download/upload above - running several at once doesn't split
-            # a shared pipe the way parallel transfers would, so this runs
-            # outside both locks and up to MAX_CONCURRENT_JOBS_COMPRESS
-            # compressing jobs can compress at the same time.
+            # Compression (ffmpeg) runs one file at a time via COMPRESS_LOCK -
+            # up to 10 jobs can be accepted and sit queued/downloading at
+            # once, but only one actually compresses at any given moment.
             compressed = False
             if compressing:
-                duration = get_duration_seconds(local_path)
-                compress_report = make_compress_progress_reporter(status, file_name)
-                compressed_path = f"{local_path}.compressed.mp3"
-                await compress_audio_with_progress(local_path, compressed_path, duration, compress_report)
-                os.remove(local_path)
-                local_path = compressed_path
-                compressed = True
+                if COMPRESS_LOCK.locked():
+                    await _call_with_retry(lambda: status.edit_text(f"\U0001F3A7 {file_name}\n⏸️ Queued - waiting for its turn to compress..."))
+
+                async with COMPRESS_LOCK:
+                    duration = get_duration_seconds(local_path)
+                    compress_report = make_compress_progress_reporter(status, file_name)
+                    compressed_path = f"{local_path}.compressed.mp3"
+                    await compress_audio_with_progress(local_path, compressed_path, duration, compress_report)
+                    os.remove(local_path)
+                    local_path = compressed_path
+                    compressed = True
 
             # Tagging happens silently - no status update, per the requested flow.
             # The Overall Settings master switch can turn a tool off without
