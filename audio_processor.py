@@ -318,6 +318,7 @@ async def upload_with_progress(
     on_progress,
     performer: str | None = None,
     caption: str | None = None,
+    duration: float | None = None,
     api_base_url: str = "https://api.telegram.org",
 ) -> dict:
     """Sends the file via a manually-built multipart body, streamed through a
@@ -331,6 +332,11 @@ async def upload_with_progress(
         fields["performer"] = performer
     if caption:
         fields["caption"] = caption
+    # Without this, Telegram's player can't show a length up front - it has
+    # to probe the stream itself, which it often fails to do, showing
+    # "0:00 / -:--" instead of the real runtime.
+    if duration:
+        fields["duration"] = str(int(duration))
 
     body, boundary = _build_multipart(fields, "audio", filename, file_bytes, "audio/mpeg")
     total = len(body)

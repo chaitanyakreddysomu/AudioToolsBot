@@ -574,18 +574,22 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
             # up to 10 jobs can be accepted and sit queued/downloading at
             # once, but only one actually compresses at any given moment.
             compressed = False
+            duration = get_duration_seconds(local_path)
             if compressing:
                 if COMPRESS_LOCK.locked():
                     await _call_with_retry(lambda: status.edit_text(f"\U0001F3A7 {file_name}\n⏸️ Queued - waiting for its turn to compress..."))
 
                 async with COMPRESS_LOCK:
-                    duration = get_duration_seconds(local_path)
                     compress_report = make_compress_progress_reporter(status, file_name)
                     compressed_path = f"{local_path}.compressed.mp3"
                     await compress_audio_with_progress(local_path, compressed_path, duration, compress_report)
                     os.remove(local_path)
                     local_path = compressed_path
                     compressed = True
+                    # Re-encoding changes the exact duration (bitrate/frame
+                    # rounding) - re-probe the compressed file so Telegram's
+                    # player gets the real figure instead of the original's.
+                    duration = get_duration_seconds(local_path)
 
             # Tagging happens silently - no status update, per the requested flow.
             # The Overall Settings master switch can turn a tool off without
@@ -615,7 +619,7 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
                 upload_report = make_progress_reporter(status, upload_name, "⬆️ Uploading...", "\U0001F3A7")
                 await upload_with_progress(
                     BOT_TOKEN, message.chat_id, local_path, upload_name, upload_report,
-                    performer=artist, caption=caption, api_base_url=TELEGRAM_API_BASE_URL,
+                    performer=artist, caption=caption, duration=duration, api_base_url=TELEGRAM_API_BASE_URL,
                 )
 
             lines = [
