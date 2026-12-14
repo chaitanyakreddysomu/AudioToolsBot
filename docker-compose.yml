@@ -27,6 +27,7 @@ services:
     environment:
       BOT_TOKEN: "${BOT_TOKEN}"
       SUPABASE_KEY: "${SUPABASE_KEY}"
+      OWNER_TELEGRAM_ID: "${OWNER_TELEGRAM_ID}"
       # "telegram-bot-api" resolves via Docker's internal DNS to the other
       # service - not localhost, since this now runs in its own container.
       LOCAL_BOT_API_URL: "http://telegram-bot-api:8081"

@@ -36,8 +36,18 @@ logger = logging.getLogger(__name__)
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 
+# Who's allowed to send /restart - unset means nobody, so the command stays
+# off rather than letting any chat restart the bot for everyone.
+_owner_id_raw = os.environ.get("OWNER_TELEGRAM_ID")
+OWNER_TELEGRAM_ID = int(_owner_id_raw) if _owner_id_raw else None
+
 AUDIO_TEMP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tmp")
 os.makedirs(AUDIO_TEMP_DIR, exist_ok=True)
+
+# Written right before the process exits for /restart, read back on the next
+# startup so the "restarted" reply survives the restart itself - the chat_id
+# has to live on disk since nothing in memory does.
+RESTART_FLAG_PATH = os.path.join(AUDIO_TEMP_DIR, ".pending_restart")
 
 # Set once the Local Bot API Server (docker-compose.yml) is running - lifts
 # the 20MB download / 50MB upload caps the cloud API enforces. LOCAL_BOT_API_DATA_DIR
@@ -730,6 +740,34 @@ async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await _call_with_retry(lambda: update.message.reply_text(f"Cancelling {len(tasks)} running process(es)..."))
 
 
+async def restart_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    telegram_id = update.effective_user.id
+    if OWNER_TELEGRAM_ID is None or telegram_id != OWNER_TELEGRAM_ID:
+        await _call_with_retry(lambda: update.message.reply_text("Not authorized."))
+        return
+    await _call_with_retry(lambda: update.message.reply_text("\U0001F504 Restarting..."))
+    with open(RESTART_FLAG_PATH, "w") as f:
+        f.write(str(update.message.chat_id))
+    logger.info("Restart requested by %s - exiting for restart: always to pick back up.", telegram_id)
+    os._exit(0)
+
+
+async def _notify_if_pending_restart(application) -> None:
+    if not os.path.exists(RESTART_FLAG_PATH):
+        return
+    try:
+        with open(RESTART_FLAG_PATH) as f:
+            chat_id = int(f.read().strip())
+        await application.bot.send_message(chat_id, "✅ Restarted")
+    except Exception:
+        logger.exception("Failed to send the post-restart confirmation.")
+    finally:
+        try:
+            os.remove(RESTART_FLAG_PATH)
+        except OSError:
+            pass
+
+
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     err = context.error
     if isinstance(err, Forbidden):
@@ -763,6 +801,7 @@ def main() -> None:
         .read_timeout(120)
         .write_timeout(120)
         .pool_timeout(30)
+        .post_init(_notify_if_pending_restart)
     )
     if LOCAL_BOT_API_URL:
         builder = builder.base_url(f"{LOCAL_BOT_API_URL}/bot").base_file_url(f"{LOCAL_BOT_API_URL}/file/bot").local_mode(True)
@@ -770,6 +809,7 @@ def main() -> None:
     application = builder.build()
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("cancel", cancel_command))
+    application.add_handler(CommandHandler("restart", restart_command))
     application.add_handler(CallbackQueryHandler(on_button))
     application.add_handler(MessageHandler(filters.AUDIO | filters.Document.AUDIO, on_audio_message))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
