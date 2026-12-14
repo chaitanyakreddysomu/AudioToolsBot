@@ -649,8 +649,14 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
         # than sitting silent through it, tell the person what's happening
         # and restart once it passes - docker-compose's restart: always
         # brings the process straight back up to a clean state.
-        remaining = int(err.retry_after) + 1
-        logger.warning("Flood control hit - restarting in %ss", remaining)
+        # Telegram's self-reported retry_after can run to several hours
+        # under a deep enough penalty - actually waiting that long would
+        # leave the bot looking dead for the rest of the day, so cap the
+        # countdown at 5 minutes regardless; a restart past that point
+        # clears the cooldown's cause (the local Bot API server's own
+        # connection/session state) just as well as waiting it out would.
+        remaining = min(int(err.retry_after) + 1, 300)
+        logger.warning("Flood control hit (retry_after=%ss) - restarting in %ss", err.retry_after, remaining)
         try:
             if status:
                 await _call_with_retry(
