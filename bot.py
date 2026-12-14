@@ -419,6 +419,11 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 # Lifted once LOCAL_BOT_API_URL points at a running Local Bot API Server.
 MAX_DOWNLOADABLE_SIZE = (2000 * 1024 * 1024) if LOCAL_BOT_API_URL else (20 * 1024 * 1024)
 
+# Above this, a file is compressed regardless of the person's compression
+# toggle - a file this big is almost always too heavy to leave untouched,
+# and below it there's nothing worth losing quality over.
+AUTO_COMPRESS_THRESHOLD = 20 * 1024 * 1024
+
 
 async def on_audio_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Any audio sent or forwarded to the bot is processed automatically -
@@ -537,9 +542,12 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
     status = None
 
     # Fetched up front, before joining either pool below, since which pool
-    # a job belongs to (compressing vs. plain) depends on this setting.
+    # a job belongs to (compressing vs. plain) depends on this.
     settings = await db.get_audio_settings(telegram_id)
-    compressing = bool(settings.get("compression_enabled"))
+    # Auto-detected by size, not the person's compression toggle - a file
+    # over the threshold gets compressed either way, and one under it is
+    # left alone either way.
+    compressing = original_size > AUTO_COMPRESS_THRESHOLD
     processing_semaphore = PROCESSING_SEMAPHORE_COMPRESS if compressing else PROCESSING_SEMAPHORE_PLAIN
     download_lock = DOWNLOAD_LOCK_COMPRESS if compressing else DOWNLOAD_LOCK_PLAIN
     upload_lock = UPLOAD_LOCK_COMPRESS if compressing else UPLOAD_LOCK_PLAIN
@@ -626,13 +634,13 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
                 "✅ Process completed",
                 f"\U0001F3A7 {upload_name}",
             ]
-            # Tagging (artist, cover-art removal) changes the file's size too,
-            # not just compression - show the real before/after any time it moved.
-            new_size = os.path.getsize(local_path)
-            if original_size and new_size != original_size:
-                pct_change = (new_size - original_size) / original_size * 100
-                lines.append(f"{human_size(original_size)} → {human_size(new_size)} ({pct_change:+.1f}%)")
             if compressed:
+                new_size = os.path.getsize(local_path)
+                size_line = f"{human_size(original_size or new_size)} → {human_size(new_size)}"
+                if original_size:
+                    pct_change = (new_size - original_size) / original_size * 100
+                    size_line += f" ({pct_change:+.1f}%)"
+                lines.append(size_line)
                 lines.append(f"\U0001F5DC️ Compressed to {COMPRESS_BITRATE}")
             if artist:
                 lines.append(f"\U0001F3A4 Artist set to {artist}")
