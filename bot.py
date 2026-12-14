@@ -16,6 +16,7 @@ from telegram.ext import (
 import supabase_client as db
 from audio_processor import (
     COMPRESS_BITRATE,
+    FloodControlError,
     compress_audio_with_progress,
     copy_local_file,
     download_with_progress,
@@ -642,6 +643,44 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
                 await message.reply_text(f"❌ {file_name}\nCancelled (was waiting for a free slot).")
         except Exception:
             pass
+    except FloodControlError as err:
+        # Telegram's cooldown blocks every job behind this one in the
+        # upload queue regardless of what this process does, so rather
+        # than sitting silent through it, tell the person what's happening
+        # and restart once it passes - docker-compose's restart: always
+        # brings the process straight back up to a clean state.
+        remaining = int(err.retry_after) + 1
+        logger.warning("Flood control hit - restarting in %ss", remaining)
+        try:
+            if status:
+                await _call_with_retry(
+                    lambda r=remaining: status.edit_text(
+                        f"\U0001F6A7 {file_name}\nFlood control hit - Telegram is throttling this bot.\n"
+                        f"Restarting in {r}s to clear it..."
+                    )
+                )
+        except Exception:
+            pass
+        while remaining > 0:
+            step = min(60, remaining)
+            await asyncio.sleep(step)
+            remaining -= step
+            try:
+                if status and remaining > 0:
+                    await _call_with_retry(
+                        lambda r=remaining: status.edit_text(
+                            f"\U0001F6A7 {file_name}\nFlood control hit - Telegram is throttling this bot.\n"
+                            f"Restarting in {r}s to clear it..."
+                        )
+                    )
+            except Exception:
+                pass
+        try:
+            if status:
+                await _call_with_retry(lambda: status.edit_text(f"\U0001F504 {file_name}\nRestarting now..."))
+        except Exception:
+            pass
+        os._exit(1)
     except Exception as err:
         logger.exception("Failed to process an audio upload")
         try:
@@ -661,12 +700,16 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
 async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     telegram_id = update.effective_user.id
     tasks = list(ACTIVE_TASKS.get(telegram_id, []))
-    if not tasks:
-        await update.message.reply_text("Nothing is running right now.")
-        return
+    # task.cancel() itself is pure in-process bookkeeping, done either way -
+    # only the confirmation reply can hit flood control, and under a bad
+    # enough cooldown it used to get silently dropped, making /cancel look
+    # like it had done nothing even though it had.
     for task in tasks:
         task.cancel()
-    await update.message.reply_text(f"Cancelling {len(tasks)} running process(es)...")
+    if not tasks:
+        await _call_with_retry(lambda: update.message.reply_text("Nothing is running right now."))
+        return
+    await _call_with_retry(lambda: update.message.reply_text(f"Cancelling {len(tasks)} running process(es)..."))
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:

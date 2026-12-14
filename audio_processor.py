@@ -13,6 +13,16 @@ from mutagen.id3 import ID3, APIC, ID3NoHeaderError
 COMPRESS_BITRATE = "64k"
 
 
+class FloodControlError(Exception):
+    """A sendAudio 429 that's the caller's problem, not this function's -
+    bot.py shows the person a countdown and restarts the process instead of
+    sitting the upload lock through Telegram's cooldown silently."""
+
+    def __init__(self, retry_after: float):
+        self.retry_after = retry_after
+        super().__init__(f"Flood control: retry after {retry_after}s")
+
+
 def get_duration_seconds(path: str) -> float | None:
     """Used to turn ffmpeg's microsecond progress counter into a percentage
     - without a known total duration there's nothing to divide by."""
@@ -342,27 +352,26 @@ async def upload_with_progress(
     # A batch upload keeps several other jobs' status-message edits firing in
     # the same chat while this one sends - easily enough, on its own, to push
     # the chat over Telegram's flood-control threshold even though sendAudio
-    # itself is already serialized via TRANSFER_LOCK. Telegram reports the
-    # wait in the 429 body's retry_after, so honor that and resend instead of
-    # losing the whole upload to one rate-limit hit.
+    # itself is already serialized via TRANSFER_LOCK. A long cooldown here
+    # used to just be slept through inline, holding the upload lock (and
+    # every job queued behind it) silent and motionless for however long
+    # Telegram demanded - raising instead lets bot.py tell the person what's
+    # happening and restart clean once the cooldown passes.
     # No timeout at all let a stalled local Bot API server hang this call
     # forever, holding the upload lock and jamming every job queued behind
     # it. Connect/write get a generous allowance for a slow upload; read
     # just needs to survive the server's own processing of the file.
     timeout = httpx.Timeout(connect=15.0, write=300.0, read=60.0, pool=15.0)
-    for attempt in range(5):
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(url, content=body_stream(), headers=headers)
-            if resp.status_code == 429 and attempt < 4:
-                try:
-                    retry_after = resp.json().get("parameters", {}).get("retry_after", 5)
-                except Exception:
-                    retry_after = 5
-                await asyncio.sleep(retry_after + 0.5)
-                sent = 0
-                continue
-            resp.raise_for_status()
-            data = resp.json()
-            if not data.get("ok"):
-                raise RuntimeError(data.get("description", "sendAudio failed"))
-            return data["result"]
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        resp = await client.post(url, content=body_stream(), headers=headers)
+        if resp.status_code == 429:
+            try:
+                retry_after = resp.json().get("parameters", {}).get("retry_after", 5)
+            except Exception:
+                retry_after = 5
+            raise FloodControlError(retry_after)
+        resp.raise_for_status()
+        data = resp.json()
+        if not data.get("ok"):
+            raise RuntimeError(data.get("description", "sendAudio failed"))
+        return data["result"]
