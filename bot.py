@@ -679,33 +679,37 @@ async def _process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, med
         # connection/session state) just as well as waiting it out would.
         remaining = min(int(err.retry_after) + 1, 300)
         logger.warning("Flood control hit (retry_after=%ss) - restarting in %ss", err.retry_after, remaining)
+        # A separate message, not an edit of the per-file status - that one
+        # stays as whatever it last showed, and this one is its own thing
+        # the person can watch count down, then it's gone once things are
+        # normal again instead of leaving a stale "restarting" line behind.
+        flood_msg = None
         try:
-            if status:
-                await _call_with_retry(
-                    lambda r=remaining: status.edit_text(
-                        f"\U0001F6A7 {file_name}\nFlood control hit - Telegram is throttling this bot.\n"
-                        f"Restarting in {r}s to clear it..."
-                    )
+            flood_msg = await _call_with_retry(
+                lambda r=remaining: message.reply_text(
+                    f"\U0001F6A7 Flood control hit - Telegram is throttling this bot.\n"
+                    f"Restarting in {r}s to clear it..."
                 )
+            )
         except Exception:
             pass
         while remaining > 0:
-            step = min(60, remaining)
+            step = min(30, remaining)
             await asyncio.sleep(step)
             remaining -= step
             try:
-                if status and remaining > 0:
+                if flood_msg and remaining > 0:
                     await _call_with_retry(
-                        lambda r=remaining: status.edit_text(
-                            f"\U0001F6A7 {file_name}\nFlood control hit - Telegram is throttling this bot.\n"
+                        lambda r=remaining: flood_msg.edit_text(
+                            f"\U0001F6A7 Flood control hit - Telegram is throttling this bot.\n"
                             f"Restarting in {r}s to clear it..."
                         )
                     )
             except Exception:
                 pass
         try:
-            if status:
-                await _call_with_retry(lambda: status.edit_text(f"\U0001F504 {file_name}\nRestarting now..."))
+            if flood_msg:
+                await _call_with_retry(lambda: flood_msg.delete())
         except Exception:
             pass
         os._exit(1)
