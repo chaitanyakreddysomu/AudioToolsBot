@@ -18,10 +18,6 @@ services:
     ports:
       - "8081:8081"
 
-  # Two independent bot processes, same code and database, different bot
-  # tokens - each chat's flood control is tracked per bot token by Telegram,
-  # so splitting across two bots gives each its own independent throttle
-  # budget instead of one account absorbing the whole load alone.
   bot1:
     build: .
     container_name: audio-tools-bot-1
@@ -43,22 +39,6 @@ services:
       # in audio_processor.py) instead of re-fetching it over HTTP, with
       # both containers agreeing on the exact same absolute path natively
       # (no Windows path translation involved at any point).
-      - bot-api-data:/var/lib/telegram-bot-api:ro
-
-  bot2:
-    build: .
-    container_name: audio-tools-bot-2
-    restart: always
-    cpus: 1
-    depends_on:
-      - telegram-bot-api
-    environment:
-      BOT_TOKEN: "${BOT_TOKEN_2}"
-      SUPABASE_KEY: "${SUPABASE_KEY}"
-      OWNER_TELEGRAM_ID: "${OWNER_TELEGRAM_ID}"
-      LOCAL_BOT_API_URL: "http://telegram-bot-api:8081"
-      LOCAL_BOT_API_DATA_DIR: "/var/lib/telegram-bot-api"
-    volumes:
       - bot-api-data:/var/lib/telegram-bot-api:ro
 
 volumes:
