@@ -13,6 +13,31 @@ from mutagen.id3 import ID3, APIC, ID3NoHeaderError
 COMPRESS_BITRATE = "64k"
 
 
+# Each progress reporter already throttles its own edits to ~1 per 1.2s,
+# but that's per job - with several jobs running at once in the same chat
+# (download/compress/upload for different files), their edits add up past
+# Telegram's ~1-per-second-per-chat ceiling even though no single job is
+# over its own limit. This gates the actual Telegram call across every job
+# sharing a chat, so the combined rate stays under the real limit.
+_CHAT_EDIT_LOCKS: dict[int, asyncio.Lock] = {}
+_CHAT_LAST_EDIT: dict[int, float] = {}
+MIN_CHAT_EDIT_INTERVAL = 1.1
+
+
+async def _throttled_edit(status_msg, text: str) -> None:
+    chat_id = status_msg.chat_id
+    lock = _CHAT_EDIT_LOCKS.setdefault(chat_id, asyncio.Lock())
+    async with lock:
+        wait = MIN_CHAT_EDIT_INTERVAL - (time.monotonic() - _CHAT_LAST_EDIT.get(chat_id, 0.0))
+        if wait > 0:
+            await asyncio.sleep(wait)
+        try:
+            await status_msg.edit_text(text)
+        except Exception:
+            pass
+        _CHAT_LAST_EDIT[chat_id] = time.monotonic()
+
+
 class FloodControlError(Exception):
     """A sendAudio 429 that's the caller's problem, not this function's -
     bot.py shows the person a countdown and restarts the process instead of
@@ -66,10 +91,7 @@ def make_compress_progress_reporter(status_msg, file_name: str):
         if text == state["last_text"]:
             return
         state["last_text"] = text
-        try:
-            await status_msg.edit_text(text)
-        except Exception:
-            pass
+        await _throttled_edit(status_msg, text)
 
     return report
 
@@ -179,10 +201,7 @@ def make_progress_reporter(status_msg, file_name: str, label: str, emoji: str):
         if text == state["last_text"]:
             return
         state["last_text"] = text
-        try:
-            await status_msg.edit_text(text)
-        except Exception:
-            pass  # a late/duplicate edit failing isn't worth interrupting the transfer for
+        await _throttled_edit(status_msg, text)
 
     return report
 
