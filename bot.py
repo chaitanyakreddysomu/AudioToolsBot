@@ -76,11 +76,6 @@ ACTIVE_TASKS: dict[int, list[asyncio.Task]] = {}
 MAX_CONCURRENT_JOBS_COMPRESS = 10
 PROCESSING_SEMAPHORE_COMPRESS = asyncio.Semaphore(MAX_CONCURRENT_JOBS_COMPRESS)
 DOWNLOAD_LOCK_COMPRESS = asyncio.Semaphore(1)
-UPLOAD_LOCK_COMPRESS = asyncio.Semaphore(1)
-# ffmpeg runs one at a time - each container is capped at 1 CPU (see
-# docker-compose.yml), so 3 at once just meant 3 encodes fighting over that
-# one core instead of each finishing faster.
-COMPRESS_LOCK = asyncio.Semaphore(1)
 
 MAX_CONCURRENT_JOBS_PLAIN = 20
 PROCESSING_SEMAPHORE_PLAIN = asyncio.Semaphore(MAX_CONCURRENT_JOBS_PLAIN)
@@ -88,7 +83,19 @@ PROCESSING_SEMAPHORE_PLAIN = asyncio.Semaphore(MAX_CONCURRENT_JOBS_PLAIN)
 # split the one real uplink/downlink between them, so each one gets less of
 # it instead of the whole file moving at full speed before the next starts.
 DOWNLOAD_LOCK_PLAIN = asyncio.Semaphore(1)
-UPLOAD_LOCK_PLAIN = asyncio.Semaphore(1)
+
+# ffmpeg (compression) and sendAudio (uploading) both max out the single CPU
+# this container has (cpus: 1 in docker-compose.yml) - with separate locks,
+# one file's ffmpeg encode could run at the same time as another file's
+# upload, and the encode eating the one core starved the upload of the CPU
+# time it needed to push bytes, dragging it down to a crawl until the encode
+# finished. Sharing one lock across compression and both upload pools means
+# only one of those three ever runs at a time, so whichever one is active
+# gets the whole core to itself.
+CPU_LOCK = asyncio.Semaphore(1)
+COMPRESS_LOCK = CPU_LOCK
+UPLOAD_LOCK_COMPRESS = CPU_LOCK
+UPLOAD_LOCK_PLAIN = CPU_LOCK
 
 # Kept as aliases for the audio-info reader below, which never compresses
 # and never uploads - it always behaves like a plain (non-compressing) job.
