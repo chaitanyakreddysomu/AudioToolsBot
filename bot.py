@@ -77,9 +77,10 @@ MAX_CONCURRENT_JOBS_COMPRESS = 10
 PROCESSING_SEMAPHORE_COMPRESS = asyncio.Semaphore(MAX_CONCURRENT_JOBS_COMPRESS)
 DOWNLOAD_LOCK_COMPRESS = asyncio.Semaphore(1)
 UPLOAD_LOCK_COMPRESS = asyncio.Semaphore(1)
-# ffmpeg itself runs up to 3 at a time - enough to use multiple CPU cores
-# without piling every compressing job onto the same ffmpeg process at once.
-COMPRESS_LOCK = asyncio.Semaphore(3)
+# ffmpeg runs one at a time - each container is capped at 1 CPU (see
+# docker-compose.yml), so 3 at once just meant 3 encodes fighting over that
+# one core instead of each finishing faster.
+COMPRESS_LOCK = asyncio.Semaphore(1)
 
 MAX_CONCURRENT_JOBS_PLAIN = 20
 PROCESSING_SEMAPHORE_PLAIN = asyncio.Semaphore(MAX_CONCURRENT_JOBS_PLAIN)
