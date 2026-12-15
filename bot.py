@@ -84,8 +84,11 @@ COMPRESS_LOCK = asyncio.Semaphore(1)
 
 MAX_CONCURRENT_JOBS_PLAIN = 20
 PROCESSING_SEMAPHORE_PLAIN = asyncio.Semaphore(MAX_CONCURRENT_JOBS_PLAIN)
-DOWNLOAD_LOCK_PLAIN = asyncio.Semaphore(5)
-UPLOAD_LOCK_PLAIN = asyncio.Semaphore(5)
+# One transfer at a time, same as the compress pool - several at once just
+# split the one real uplink/downlink between them, so each one gets less of
+# it instead of the whole file moving at full speed before the next starts.
+DOWNLOAD_LOCK_PLAIN = asyncio.Semaphore(1)
+UPLOAD_LOCK_PLAIN = asyncio.Semaphore(1)
 
 # Kept as aliases for the audio-info reader below, which never compresses
 # and never uploads - it always behaves like a plain (non-compressing) job.
